@@ -263,10 +263,10 @@ allocate_cluster_chain:
    sta temp
    
    lda #$ff
-   sta prev_clus_lo
-   sta prev_clus_hi
-   
-   jsr size_to_clusters ;output  clus_count on A
+   sta cluster_lo
+   sta cluster_hi
+ 
+   lda clus_count
    sta clus_remain
    asl  ;Mult No.of clus by 2 to get last +1 ofset
    sta temp_x
@@ -333,7 +333,7 @@ allocate_cluster_chain:
        
    lda prev_clus_lo
    sta (buff_lo),y
-   lda prev_clus_hi
+   lda cluster_hi
    iny
    sta (buff_lo),y
    iny
@@ -374,9 +374,9 @@ allocate_cluster_chain:
    sta arg_3
    
    pla
-   sta prev_clus_lo
+   sta cluster_lo
    pla
-   sta prev_clus_hi
+   sta cluster_hi
    
    
    dec clus_remain
@@ -397,14 +397,10 @@ allocate_cluster_chain:
    
  
  free_cluster_chain:
-   lda start_clus_lo
-   ora start_clus_hi
+   lda cluster_lo
+   ora cluster_hi
    beq @success
     
-   lda start_clus_lo
-   sta cluster_lo
-   lda start_clus_hi
-   sta cluster_hi
  
   @get_next_cluster:
    jsr get_next_cluster
@@ -508,13 +504,14 @@ allocate_cluster_chain:
    @no_more_sector:  ;A contain $FF
     rts
     
-    
- calc_append_offsets:
+
+
+calc_append_offsets:
     lda size+0            ;get byte ofset
-    sta byte_ofs_lo
+    sta file_offset_lo
     lda size+1
     and #$01
-    sta byte_ofs_hi
+    sta file_offset_hi
     
     lda size+1
     lsr                 ;size+1>>1 & sec_per_clus-1
@@ -523,13 +520,14 @@ allocate_cluster_chain:
     sty temp
     
     and temp
-    sta sector_index
+    sta curr_sector
     
     lda sec_per_clus
     sec
-    sbc sector_index
+    sbc curr_sector
     sta sector_remain
     rts
+    
 
 
 link_two_chain:
@@ -607,4 +605,154 @@ link_two_chain:
        :
     clc
     rts   
+ 
+ 
+extend_allocate_chain:      
+    
+    lda fat_start+0
+    clc
+    adc cluster_hi
+    sta arg_3
+    lda fat_start+1
+    adc #0
+    sta arg_2
+    lda fat_start+2
+    adc #0
+    sta arg_1
+    lda fat_start+3
+    adc #0
+    sta arg_0
+    
+    lda #<sd_buff
+    sta buff_lo
+    lda #>sd_buff
+    sta buff_hi
+    
+    jsr sd_read_block
+    bcc :+
+        rts
+        :
+        
+    lda #0
+    sta TEMP_FLAG    
+    
+         ;Byte ofset = cluster_lo*2
+    lda cluster_lo
+    tax  
+    asl
+    tay
+    lda cluster_hi
+    sta clus_buff+1 
+    bcc :+
+        inc buff_hi
+        clc
+        jmp @scan
+        :
+  @start_scan:   
+    sec       ;act as flag to know if first page crossed or not
+  @scan:  
+    lda (buff_lo),y
+    iny
+    ora (buff_lo),y
+    beq @found
+    
+    inx       ;inc cluster lo
+    bne :+
+        inc clus_buff+1  ;inc cluster hi
+        :
+    
+    iny
+    bne @scan
+    bcc @next_sector  ;check carry flag
+    
+    inc buff_hi
+    clc
+    jmp @scan
+        
+  @next_sector:       
+    inc arg_3  ;MAX Sector size for fat will be 256
+    bne :+
+        inc arg_2
+        :
+    dec buff_hi
+    jsr sd_read_block
+    bcc :+
+        rts
+        :
+        
+    lda #$ff
+    sta TEMP_FLAG 
+    jmp @start_scan
+    
+  @found:
+    stx clus_buff+0   ;save new cluster low byte
+                      ;cluster hi already saved
+    lda #$FF
+    sta (buff_lo),y
+    dey
+    sta (buff_lo),y   ;mark new cluster as end of chain
+    
+    lda TEMP_FLAG
+    beq @same_sector 
+    
+  @diff_sector:
+    lda #>sd_buff
+    sta buff_hi     ;Restore hi byte
+    
+    jsr sd_write_block
+    bcc :+
+        rts
+        :
+    
+    jmp link_two_chain
+   
+  @same_sector:
+    lda cluster_lo
+    asl
+    sta buff_lo
+    
+    lda #>sd_buff
+    adc #0
+    sta buff_hi
+    
+    ldy #0
+    lda clus_buff+0
+    sta (buff_lo),y    ;save new cluster if into prev to link
+   
+    iny
+    lda clus_buff+1
+    sta (buff_lo),y   ;save high byte
+    
+    lda #<sd_buff
+    sta buff_lo
+    lda #>sd_buff
+    sta buff_hi
+    
+ @write_FAT1:   
+    jsr sd_write_block
+    bcc :+
+        rts
+        :
+         
+  @write_FAT2:    
+    lda arg_3
+    clc
+    adc sec_per_fat+0
+    sta arg_3
+    
+    lda arg_2
+    adc sec_per_fat+1
+    sta arg_2
+    bcc :+
+    inc arg_1
+    bne :+
+    inc arg_0
+    :
+    
+    jmp sd_write_block
+  
+               
+        
+        
        
+              

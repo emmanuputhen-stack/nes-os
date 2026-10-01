@@ -164,17 +164,13 @@ list_directory:
      bne @cmp_loop
      
    @name_matched:
-     ldy #11
-     lda (buff_lo),y
-     sta item_attr
-     
      ldy #26
      lda (buff_lo),y
-     sta item_cluster_lo
+     sta cluster_lo
   
      iny
      lda (buff_lo),y
-     sta item_cluster_hi
+     sta cluster_hi
      
      ldy #28
      lda (buff_lo),y
@@ -255,7 +251,7 @@ list_directory:
    ;                resolve_path(High-Level)
    ; Input:  path_lo/hi -> null-terminated ASCII path string (e.g., "/DIR/FILE.TXT")
    ; Output: Success:        CLC, A = $00, cluster_lo/hi = target item cluster
-   ;         Path Not Found: SEC, A = $FF
+   ;         Path Not Found: CLC, A = $FF
    ;         SD Read Error:  SEC, A = SD error code
    ;-------------------------------------------------------------------------------
      
@@ -351,7 +347,7 @@ list_directory:
      bcc :+
      cmp #"z"+1
      bcs :+
-     sbc #$20
+     and #$DF
      :
      sta target_name,x
      inx
@@ -368,11 +364,6 @@ list_directory:
          :
      bmi @invalid_path ;Not found
      
-     lda item_cluster_hi
-     sta cluster_hi
-     lda item_cluster_lo
-     sta cluster_lo
-
      ldy path_ofset
      bne @start_segment
   @file_found:
@@ -381,19 +372,174 @@ list_directory:
      rts
 
   @invalid_path:
-     sec
-     lda #ERR_INV_PATH
+     lda path_ofset
+     beq :+
+         sec
+         lda #ERR_PATH_NOT_FOUND
+         rts
+         :
+     clc     
+     lda #$FF   
      rts
 
+ 
+ init_folder_cluster:
+   lda #<sd_buff
+   sta buff_lo
+   lda #>sd_buff
+   sta buff_hi
+   
+ @clear_buff: ;Clear first 512 byte 
+   lda #$0
+   ldy #0
+  :
+   sta sd_buff+0,y
+   sta sd_buff+256,y
+   iny
+   bne :-
+   
+ @create_dot_entry:
+   lda #"."
+   sta sd_buff+0
+   
+   ldx #10
+   lda " "
+  :
+   sta sd_buff,x
+   dex
+   bne :-
+   
+   lda #$10 ;directory attribute
+   sta sd_buff+$0B
+   
+   lda active_clus_lo
+   sta sd_buff+$1A
+   lda active_clus_hi
+   sta sd_buff+$1B
+   
+ @create_dotdot_entry:
+   lda #"."
+   sta sd_buff+$20
+   sta sd_buff+$21
+   
+   ldx #9
+   lda #" "
+  :
+   sta sd_buff+$21,x
+   dex
+   bne :-
+   
+   lda #$10 ;directory attribute
+   sta sd_buff+$2B
+   
+   lda parent_clus_lo
+   sta sd_buff+$3A
+   lda parent_clus_hi
+   sta sd_buff+$3B
+   
+ @init_cluster:   
+   lda active_clus_lo
+   sta cluster_lo
+   lda active_clus_hi
+   sta cluster_hi
+   jsr ClusterToLBA 
+   
+   lda sec_per_clus
+   sta sector_remain
+   
+   jmp @write
+ @pad_with_zero:
+   lda #$0
+   ldy #0
+  :
+   sta sd_buff+0,y
+   sta sd_buff+256,y
+   iny
+   bne :-
+  @write:  
+   jsr sd_write_block
+   bcc :+
+       rts
+       :
+   
+   dec sector_remain
+   beq @done
+   
+   inc arg_3
+   bne :+ 
+        inc arg_2
+        :
+   jmp @pad_with_zero
 
+ @done:  
+   lda #0
+   clc
+   rts
+   
+   
+   
+ delete_dir_entry:
+   lda entry_lba+0
+   sta arg_3
+   lda entry_lba+1
+   sta arg_2
+   lda entry_lba+2
+   sta arg_1
+   lda entry_lba+3
+   sta arg_0
+   
+   lda #<sd_buff
+   sta buff_lo
+   lda #>sd_buff
+   sta buff_hi
+   
+   jsr sd_read_block
+   bcc :+
+       rts
+       :
+   
+   lda entry_lo
+   sta buff_lo
+   lda entry_hi
+   sta buff_hi
+   
+   ldy #0
+   lda #$E5 ;delete flag byte
+   sta (buff_lo),y
+   
+   lda #<sd_buff
+   sta buff_lo
+   lda #>sd_buff
+   sta buff_hi
+   
+   jsr sd_write_block
+   bcc :+
+        rts
+        :
+   
+   lda #0
+   clc
+   rts
+; =========================================================================
+; Routine: create_directory_entry
+; Inputs:  active_clus_lo/hi (0 for root), target_name, attribute_byte
+; Flags:   TEMP_FLAG used internally as a multi-sector zeroing trigger ($FF=true)
+; Outputs: Carry Clear = Success, Carry Set = Error (A = Error Code)
+; =========================================================================
+ 
+
+        
 create_directory_entry:
    lda #<sd_buff
    sta buff_lo
    lda #>sd_buff
    sta buff_hi
    
-   lda dir_clus_lo
-   ora dir_clus_hi
+   lda #0
+   sta TEMP_FLAG     ;Clear flag
+   
+   lda active_clus_lo
+   ora active_clus_hi
    bne @setup_subdir
    
  @setup_rootdir:
@@ -411,9 +557,9 @@ create_directory_entry:
    
  @setup_subdir:
  
-   lda dir_clus_lo
+   lda active_clus_lo
    sta cluster_lo
-   lda dir_clus_hi
+   lda active_clus_hi
    sta cluster_hi
    jsr ClusterToLBA 
    
@@ -450,8 +596,8 @@ create_directory_entry:
    lda #>sd_buff
    sta buff_hi 
    
-   lda dir_clus_lo
-   ora dir_clus_hi
+   lda active_clus_lo
+   ora active_clus_hi
    beq @root_advance
    
    jsr advance_sector
@@ -459,8 +605,70 @@ create_directory_entry:
        rts
        :
    beq @start_scan
-   jmp @dir_full
-  
+   
+   lda cluster_lo
+   sta prev_clus_lo
+   lda cluster_hi
+   sta prev_clus_hi
+   
+   jsr extend_allocate_chain
+   bcc :+
+       rts
+       :
+   
+   lda clus_buff+0
+   sta cluster_lo
+   lda clus_buff+1
+   sta cluster_hi
+   
+   jsr ClusterToLBA 
+       
+   lda #0
+   ldy #0
+  :
+   sta sd_buff,y
+   sta sd_buff+256,y
+   iny
+   bne :-
+   
+   lda #$ff
+   sta TEMP_FLAG     ;set flag
+   jmp @found_slot
+   
+ @init_clus:
+   ldx sec_per_clus
+   dex
+   beq @done     ;to prevent sec_per_clus=1
+ 
+ @init:   
+   inc arg_3
+   bne :+
+       inc arg_2
+   bne :+
+       inc arg_1
+   bne :+
+       inc arg_0
+       :
+                         
+   lda #0
+  :
+   sta sd_buff,y
+   sta sd_buff+256,y
+   iny
+   bne :-
+   
+  @write:  
+   jsr sd_write_block
+   bcc :+
+       rts
+       :
+   dex          ; dec sec_per_clus counter
+   bne @init
+ @done:  
+   clc
+   rts    
+   
+   
  @root_advance:
    dec sector_remain
    beq @dir_full
@@ -468,7 +676,11 @@ create_directory_entry:
    inc arg_3
    bne :+
        inc arg_2
-   :
+   bne :+
+       inc arg_1
+   bne :+
+       inc arg_0
+       :
    jmp @start_scan 
    
  @dir_full:
@@ -528,186 +740,6 @@ create_directory_entry:
    bcc :+
        rts
        :
-   lda #0
-   clc
-   rts
- 
- init_folder_cluster:
-   lda #<sd_buff
-   sta buff_lo
-   lda #>sd_buff
-   sta buff_hi
-   
- @clear_buff: ;Clear first 512 byte 
-   lda #$0
-   ldy #0
-  :
-   sta sd_buff+0,y
-   sta sd_buff+256,y
-   iny
-   bne :-
-   
- @create_dot_entry:
-   lda #"."
-   sta sd_buff+0
-   
-   ldx #10
-   lda " "
-  :
-   sta sd_buff,x
-   dex
-   bne :-
-   
-   lda #$10 ;directory attribute
-   sta sd_buff+$0B
-   
-   lda start_clus_lo
-   sta sd_buff+$1A
-   lda start_clus_hi
-   sta sd_buff+$1B
-   
- @create_dotdot_entry:
-   lda #"."
-   sta sd_buff+$20
-   sta sd_buff+$21
-   
-   ldx #9
-   lda #" "
-  :
-   sta sd_buff+$21,x
-   dex
-   bne :-
-   
-   lda #$10 ;directory attribute
-   sta sd_buff+$2B
-   
-   lda dir_clus_lo
-   sta sd_buff+$3A
-   lda dir_clus_hi
-   sta sd_buff+$3B
-   
- @init_cluster:   
-   lda start_clus_lo
-   sta cluster_lo
-   lda start_clus_hi
-   sta cluster_hi
-   jsr ClusterToLBA 
-   
-   lda sec_per_clus
-   sta sector_remain
-   
-   jmp @write
- @pad_with_zero:
-   lda #$0
-   ldy #0
-  :
-   sta sd_buff+0,y
-   sta sd_buff+256,y
-   iny
-   bne :-
-  @write:  
-   jsr sd_write_block
-   bcc :+
-       rts
-       :
-   
-   dec sector_remain
-   beq @done
-   
-   inc arg_3
-   bne :+ 
-        inc arg_2
-        :
-   jmp @pad_with_zero
-
- @done:  
-   lda #0
-   clc
-   rts
-   
- delete_dir_entry:
-   lda entry_lba+0
-   sta arg_3
-   lda entry_lba+1
-   sta arg_2
-   lda entry_lba+2
-   sta arg_1
-   lda entry_lba+3
-   sta arg_0
-   
-   lda #<sd_buff
-   sta buff_lo
-   lda #>sd_buff
-   sta buff_hi
-   
-   jsr sd_read_block
-   bcc :+
-       rts
-       :
-   
-   lda entry_lo
-   sta buff_lo
-   lda entry_hi
-   sta buff_hi
-   
-   ldy #0
-   lda #$E5 ;delete flag byte
-   sta (buff_lo),y
-   
-   lda #<sd_buff
-   sta buff_lo
-   lda #>sd_buff
-   sta buff_hi
-   
-   jsr sd_write_block
-   bcc :+
-        rts
-        :
-   
-   lda #0
-   clc
-   rts
-  
-;============================================================
-; Function:   create_folder
-; Layer:      High-Level API (system call)
-; Input:      8.3 folder name -> target_name[11 byte] (pad with space)
-;             Parent dir cluster ID -> dir_clus_lo,dir_clus_hi ($0000 = FAT16 root dir)
-; Output:     Success($00)/Fail($FF) flag -> Accumulator (A)
-;=============================================================
-create_folder:
-   lda #1
-   sta clus_count
-   jsr allocate_cluster_chain
-   bcc :+
-       rts
-       :
-   
-   lda clus_buff+0
-   sta start_clus_lo
-   lda clus_buff+1
-   sta start_clus_hi
-   
-   jsr init_folder_cluster
-   bcc :+
-       rts
-       :
-   
-   lda #0
-   sta size+0
-   sta size+1
-   
-   lda #$10 ;directory attribute byte
-   sta attribute_byte
-   jsr create_directory_entry
-   bcc :+
-       rts
-       :
-   
-   lda #0
-   clc
-   rts
- 
-     
-  
-    
+   lda TEMP_FLAG   ;Flag to represent if new clus created and has to init rest
+   bmi @init_clus
+   rts            ;carry already cleared
