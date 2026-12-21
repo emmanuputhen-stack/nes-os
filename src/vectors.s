@@ -85,173 +85,148 @@ wait_vblank2:
 
 .segment "CODE"
 .proc nmi
-;Save all reg
-  pha
-  txa
-  pha
-  tya
-  pha
- 
- 
-    ;OAM update
-  ldx #0
-  stx PPU_SPRRAM_ADDRESS
-  lda #>oam
-  sta SPRITE_DMA
+                        ;Save all reg
+   pha
+   txa
+   pha
+   tya
+   pha
+                        ;OAM update
+   ldx #0
+   stx PPU_SPRRAM_ADDRESS
+   lda #>oam
+   sta SPRITE_DMA
    
-  lda nmi_ready
-  bne :+
-    jmp ppu_update_end
-  :
-  cmp #2
-  bne cont_render
-    lda #%00000000
-    sta PPU_MASK
-    ldx #0
-    stx nmi_ready
-    jmp ppu_update_end
-cont_render:
-  ldy #0
-  header_loop:
-   cpy #220 ;255-(32+3)=220
-   bcc :+
-       clc
-       tya
-       adc CHR_LO
-       sta CHR_LO
-       lda CHR_HI
-       adc #0
-       sta CHR_HI
-       ldy #0
-    :
-   lda PPU_STATUS
-   lda (CHR_LO),y
-   bpl :+
-       jmp cpy_done
+   inc frame_cnt
+   
+   lda nmi_ready        
+   bne :+
+       jmp ppu_update_end  ;if not ready
        :
+   cmp #2
+   bne cont_render       ;if ready
+  
+   lda #%00000000        ;if render need to off
+   sta PPU_MASK
+   ldx #0
+   stx nmi_ready
+   jmp ppu_update_end
+    
+    
+cont_render:
+   lda #NMI_BUDGET
+   sta REM_BUDGET 
+ 
+   ldy #0
+ header_loop:
+   
+   tya                  ;inc QUEUE_READ PTR to the head of next packet
+   clc
+   adc QUEUE_READ+0
+   sta QUEUE_READ+0
+   lda QUEUE_READ+1
+   adc #0
+   sta QUEUE_READ+1
+   
+   ldy #0
+   lda QUEUE_READ+1
+   cmp #>QUEUE_WRAP_ADR
+   bcc no_wrap
+   bne do_wrap
+   
+   lda QUEUE_READ+0
+   cmp #<QUEUE_WRAP_ADR
+   bcc no_wrap 
+   
+ do_wrap:
+   lda #<QUEUE_START_ADR
+   sta QUEUE_READ+0
+   lda #>QUEUE_START_ADR
+   sta QUEUE_READ+1
+   
+ no_wrap:   
+   lda PPU_STATUS
+   lda (QUEUE_READ),y
+   bpl :+               ;Check if queue is ended
+       sec              ;Flag to represent queue empty 
+       jmp cpy_done     ;if ended
+       :
+   
+budget_check:  
+   ldy #2
+   lda (QUEUE_READ),y   
+   sta temp            ;temp store meta byte
+   and #%01111111      ;get index
+   tax
+   
+   and #%00011111      ;get length
+   sta LEN 
+  
+   lda REM_BUDGET
+   sec
+   sbc COST_LUT,x
+   bcc cpy_done
+   sta REM_BUDGET
+
+set_addr:
+   ldy #0
+   lda (QUEUE_READ),y
    sta PPU_VRAM_ADDRESS2
    
    iny
-   lda (CHR_LO),y
+   lda (QUEUE_READ),y
    sta PPU_VRAM_ADDRESS2
-    
-   iny
-   lda (CHR_LO),y
-   iny      ;inc to next byte
-   tax      ;temp saving A
-   and #%00011111     ;get length
-   sta LEN
-   txa      ;restore A
-   and #%11000000     ;get flags
-   asl      ;get fill mode flag as carry
+   
+set_orientation:
+   lda temp
+   and #%10000000       ;get orientation flag
    beq set_horizontal
-       lda PPU_CONTROL_SHADOW
-       ora #%00000100
-       jmp apply
-    set_horizontal:
-       lda PPU_CONTROL_SHADOW
-       and #%11111011
-    apply:
-       sta PPU_CONTROL_SHADOW
-       sta PPU_CONTROL
-    bcc :+
-        jmp fill_handler
-        :
-    
-literal_handler:
-    ldx LEN
-    beq literal_480
-    
+
+ set_vertical:
+   lda PPU_CONTROL_SHADOW
+   ora #%00000100
+   jmp apply
+
+ set_horizontal:
+   lda PPU_CONTROL_SHADOW
+   and #%11111011
+
+ apply:
+   sta PPU_CONTROL_SHADOW
+   sta PPU_CONTROL   
+
+mode_select:   
+   ldy #3
+   ldx LEN
+ 
+   lda temp
+   and #%01100000
+   beq literal_n       
+   asl
+   bmi fill_960
+   jmp fill_n
+   
  literal_n:
     copy_loop:
-       lda (CHR_LO),Y
+       lda (QUEUE_READ),Y
        sta PPU_VRAM_IO
        iny
        dex
-       bne copy_loop
+       bpl copy_loop
     jmp header_loop
- literal_480:
-    clc
-    tya
-    adc CHR_LO
-    sta CHR_LO
-    bcc :+
-        inc CHR_HI
-        :
-    ldy #0  ;(32*8)+(28*8)=480
-    loop32:
-       lda (CHR_LO),y
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y
-       sta PPU_VRAM_IO
-       iny
-       bne loop32
-    inc CHR_HI
-    
-    ldx #28
-    loop28:
-       lda (CHR_LO),y 
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y 
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y 
-       sta PPU_VRAM_IO
-       iny
-       lda (CHR_LO),y
-       sta PPU_VRAM_IO
-       iny
-       dex
-       bne loop28
-
-    jmp header_loop
-fill_handler:
-    ldx LEN
-    beq fill_960
    
  fill_n:
-    lda (CHR_LO),Y
+    lda (QUEUE_READ),Y
     fill_loop:
        sta PPU_VRAM_IO
        dex
-       bne fill_loop
+       bpl fill_loop
     iny
     jmp header_loop
+    
  fill_960:
      ldx #60
-     lda (CHR_LO),Y
+     lda (QUEUE_READ),Y
      iny
      loop_60:
        sta PPU_VRAM_IO
@@ -275,10 +250,17 @@ fill_handler:
      jmp header_loop
   
 cpy_done:   
-
+    bcc ppu_restore        ;If queue not empty
+    
+  queue_empty:
+    ldx #0
+    stx nmi_ready
+    
+ ppu_restore:
+ 
     lda PPU_CONTROL_SHADOW  
     and #%11111011
-    sta PPU_CONTROL_SHADOW  ; <-- Fix: Update shadow in RAM too!
+    sta PPU_CONTROL_SHADOW  
     sta PPU_CONTROL
 
     lda PPU_STATUS
@@ -292,9 +274,6 @@ cpy_done:
     
     lda #%00011110
     sta PPU_MASK
-                     
-    ldx #0
-    stx nmi_ready
     
   
 ppu_update_end:
