@@ -1,0 +1,73 @@
+27/9/26 SUNDAY
+Today,I tried to make the vfs kinda complete.
+
+Key points i done so far
+ • I Changed the fs_open to a POSIX like state driven routine.
+   Common modes the user can pass are
+    -O_RDONLY,O_WRONLY,O_RDWR,O_APPEND,O_TRUNC,O_CREAT
+    O_RDONLY and O_WRONLY are first two bits and if they both set,then it is RDWR.
+    any fs_read or fs_write will check for their corresponding flags in open_mode zp
+    Only then allow the operation to continue.
+    
+    O_APPEND allows user to wfite always at EOF.no matter if fs_seek called.
+    O_TRUNC clear the file at set pointed at O bytes.
+    O_CREAT create file if it isnt existed.(NOTE that it always create a file not directory)
+    
+    unlike POSIX,i only pass two flags instead of three in open_mode that are O_RD and O_WR.
+    then another flag O_APPEND which reject fs_seek
+ 
+ • Implemeted fs_trunc,fs_rename,fs_unmount
+   fs_trunc - Will shrink the size to whatever provided by user.
+              doesnt allow POSIX style growth only shrink cause it involves padding incremented bytes with zero.
+              Where i thought this function is uneccesary for now
+   fs_rename - Will rename the file,but not POSIX way of changing path too.
+               take a path,look if old name and look if new name exist if doesnt,rename it.          
+   fs_unmount - Unmount the sd card safely.
+                It will not do a forced unmount but basically checks and say if it safe to unmount
+                if FS_OPEN set,then do fs_close,if it failed exist without unmount flag set.
+ • Corrected fs_close 
+              Nothing big,just changed it to work with new style
+
+ What's Next:
+   I feel like VFS is kinda completed.Even though i didnt tested it once.
+   and my new discipline hasnt been reflected in older routines.
+   like all my fs-api routine has to check fs_mount flag.
+   
+   Also need to modify resolve_path to output more detailed flag
+   like if parent path found or if file found.
+   Currently it just say if file found or not and not say if path is valid or not and which section of path it doesnt found
+   So need to reform it to atleast say if Parent_directory has been successful found but file not found.
+   
+   Also need to add SEEK_CURR mode to fs_seek
+   
+   
+29/9/26 TUESDAY
+
+Key points i done today
+  • Writed fs_rename,fs_redir,fs_statvfs
+   fs_rename - It just rename the file or directory if it exist and also check if this new name already exist
+   fs_redir -  fs_remove is only for files.but fs_redir is to remove directory entry.It check if directory is full.
+               If It isnt,then rts with flag
+   fs_statvfs -It output total free bytes in the whole fat16 volume.
+               Calculate it by going though fat table to find no.of free clusters.then do simple math to find free size      
+  
+  What's next:
+    Same as last
+    
+1/10/26 THURSDAY
+
+Key points i done today
+  • Corrected resolve_path to distiguish file_not_found and path_not_found.
+    Now return with clc with A = $FF if file not found.Actualy that is logical error So might need to rts with SEC.
+    But since every other routine has adapted to bcs ->error,bmi -> file_not_found.i keep that way.Also it is not a system call level routine
+    So it is okay for me as long as i know.
+    
+  • Implemented one more mode SEEK_CUR in fs_seek.
+    Used the same seek_offset_lo/hi for offset which do a 16bit 2's compliment.To get above or below current offset
+  
+  • Adapted all other fs routine with the new strict mount check.
+  
+ What's Next
+  I think i completed fs-api,even though none of them was tested.
+  Need to test it all
+  Now i am going to focus on some other aspects other than filesystem
