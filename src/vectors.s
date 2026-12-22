@@ -108,6 +108,7 @@ wait_vblank2:
   
    lda #%00000000        ;if render need to off
    sta PPU_MASK
+   sta PPU_MASK_SHADOW
    ldx #0
    stx nmi_ready
    jmp ppu_update_end
@@ -257,24 +258,19 @@ cpy_done:
     stx nmi_ready
     
  ppu_restore:
- 
-    lda PPU_CONTROL_SHADOW  
-    and #%11111011
-    sta PPU_CONTROL_SHADOW  
-    sta PPU_CONTROL
 
-    lda PPU_STATUS
-    lda #$20                ; High byte of Nametable $2000
-    sta PPU_VRAM_ADDRESS2   ; Reset $2006 latch
-    lda #$00                ; Low byte
-    sta PPU_VRAM_ADDRESS2   ; Reset $2006 address to top-left of screen
+    lda PPU_CONTROL_SHADOW
+    sta PPU_CONTROL          ; nametable bits first
 
-    sta PPU_VRAM_ADDRESS1   ; Scroll X = 0 ($2005)
+    lda PPU_STATUS           ; reset the $2005/$2006 write latch
+
+    lda SCROLL_X
     sta PPU_VRAM_ADDRESS1
-    
-    lda #%00011110
+    lda SCROLL_Y
+    sta PPU_VRAM_ADDRESS1
+
+    lda PPU_MASK_SHADOW
     sta PPU_MASK
-    
   
 ppu_update_end:
     pla
